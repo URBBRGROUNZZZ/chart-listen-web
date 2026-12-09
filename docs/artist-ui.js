@@ -55,43 +55,29 @@ async function searchArtists(term) {
   const ticket = ++searchToken;
   searchText = term;
   searchError = false;
-  searchRows = localMatches(term);
+  const local = localMatches(term);
+  const q = normName(term);
+  if (q && "skaiisyourgod".startsWith(q)) local.unshift({name:"SKAI ISYOURGOD", id:1663437158, note:"Hip-Hop/Rap", distance:1});
+  searchRows = local;
   searchLoading = true;
   render();
   try {
     const remote = await api("findNames", term);
     if (ticket !== searchToken) return;
-    for (const r of remote) {
-      const q = normName(term),
-        n = normName(r.artistName);
-      if (
-        !(
-          n.includes(q) ||
-          q.includes(n) ||
-          editDistance(q, n) <= Math.max(2, Math.floor(q.length / 4))
-        )
-      )
-        continue;
-      const known = {
-        320569549: "Justin Bieber",
-        159260351: "Taylor Swift",
-        262836961: "Adele",
-        479756766: "The Weeknd",
-        278873078: "Bruno Mars",
-        54924203: "周杰伦",
-      };
-      if (
-        searchRows.some(
-          (s) => s.id === r.artistId || s.name === known[r.artistId],
-        )
-      )
-        continue;
-      searchRows.push({
-        name: r.artistName,
-        id: r.artistId,
-        note: r.primaryGenreName || "Apple Music",
-      });
-    }
+    const merged = [...local];
+    remote.forEach((r, index) => {
+      const n = normName(r.artistName);
+      const distance = n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3;
+      if (distance === 3 && !q.includes(n) && editDistance(q,n) > Math.max(2, Math.floor(q.length / 4))) return;
+      const existing = merged.find(s => s.id === r.artistId || (!s.id && normName(s.name) === n));
+      if (existing) {
+        existing.remoteRank ??= index;
+      } else merged.push({name:r.artistName, id:r.artistId, note:r.primaryGenreName || "Apple Music", distance, remoteRank:index});
+    });
+    searchRows = merged.sort((a,b) => {
+      const group = r => r.distance <= 1 ? 0 : r.distance;
+      return group(a) - group(b) || (a.remoteRank ?? Infinity) - (b.remoteRank ?? Infinity) || a.distance - b.distance;
+    });
   } catch (e) {
     if (ticket === searchToken) searchError = true;
   }
@@ -144,5 +130,13 @@ async function representativeTracks(name, id) {
       artist: "周杰伦",
       streams,
     }));
-  return id ? await api("byId", id) : await api("artist", name);
+  if (id) {
+    try {
+      const rows = await api("byId", id);
+      if (rows.length) return rows;
+    } catch (error) {
+      if (!(await asset("artists"))[name]) throw error;
+    }
+  }
+  return api("artist", name);
 }

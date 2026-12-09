@@ -27,6 +27,23 @@ async function previewOptions(song) {
     type:"preview", url:r.previewUrl, link:r.trackViewUrl, label:"Apple Music 试听 · " + r.trackName + " · " + r.collectionName
   }));
 }
+const sourceIndexes = new Map();
+async function fullSources(song) {
+  const lists = await Promise.all(["bili","videos"].map(async name => {
+    if (!sourceIndexes.has(name)) {
+      const data = await asset(name).catch(() => null);
+      if (!data) return [];
+      sourceIndexes.set(name, new Map(Object.entries(data).map(([k,v]) => {
+        const parts = k.split(" / ");
+        return [parts.map(compact).join("/"), v];
+      })));
+    }
+    const item = sourceIndexes.get(name).get([song.artist,song.title].map(compact).join("/"));
+    if (!item) return [];
+    return name === "bili" ? item : [{...item, type:"youtube",label:"YouTube · " + item.label}];
+  }));
+  return lists.flat();
+}
 const methods = {
   cached:asset, refresh:id => json(id + ".json", {cache:"no-cache"}), catalog:() => asset("classics"), jay:() => asset("jay"),
   findNames:term => apple("search", {entity:"musicArtist", limit:12, term}),
@@ -34,13 +51,22 @@ const methods = {
   artist:async name => (await asset("artists"))[name] || songRows((await apple("search", {entity:"song", limit:45, term:name})).filter(r => compact(r.artistName) === compact(name))),
   versions:async raw => {
     const song = JSON.parse(raw);
-    const [bili, previews] = await Promise.all([asset("bili"), previewOptions(song).catch(() => [])]);
-    return [...(bili[key(song)] || []), ...previews];
+    const [full, previews] = await Promise.all([fullSources(song), previewOptions(song).catch(() => [])]);
+    return [...full, ...previews];
   }
 };
 
 let queue = [], cursor = 0, playbackContext = "", generation = 0;
-let state = {}, audio;
+let state = {}, audio, player, watchdog, youtubeReady, remaining = [];
+const alternate = document.getElementById("alternate");
+alternate.onclick = () => tryNext(generation);
+function tryNext(ticket) {
+  if (ticket !== generation) return;
+  if (remaining.length) return playSource(++generation, remaining.shift());
+  ++generation;
+  resetMedia();
+  update({type:"missing",loading:false,playing:false,duration:0,position:0,message:"暂无可用完整音源 · 点歌名选择版本"});
+}
 const biliControls = document.getElementById("bili-controls");
 biliControls.onclick = () => {
   const open = visual.classList.toggle("expanded");
@@ -50,6 +76,10 @@ biliControls.onclick = () => {
 };
 const visual = document.getElementById("visual");
 function resetMedia() {
+  clearTimeout(watchdog);
+  player?.destroy?.();
+  player = null;
+  alternate.hidden = true;
   visual.classList.remove("expanded");
   biliControls.textContent = "播放控件";
   biliControls.setAttribute("aria-expanded", "false");
@@ -69,6 +99,23 @@ function update(patch) {
   statusUpdate(state);
   document.getElementById("toggle").hidden = state.type === "bili";
   document.querySelector(".timeline").hidden = state.type === "bili";
+}
+function loadYoutube() {
+  if (window.YT?.Player) return Promise.resolve();
+  if (!youtubeReady) youtubeReady = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    const fail = () => {
+      script.remove();
+      youtubeReady = null;
+      reject(Error("YouTube 连接失败"));
+    };
+    const timeout = setTimeout(fail, 9000);
+    window.onYouTubeIframeAPIReady = () => { clearTimeout(timeout); resolve(); };
+    script.onerror = () => { clearTimeout(timeout); fail(); };
+    script.src = "https://www.youtube.com/iframe_api";
+    document.head.append(script);
+  });
+  return youtubeReady;
 }
 async function startPreview(ticket, option) {
   if (ticket !== generation) return;
@@ -91,23 +138,43 @@ async function startPreview(ticket, option) {
 }
 async function start() {
   const ticket = ++generation;
+  const preview = selectedPreview;
+  selectedPreview = null;
+  remaining = [];
   resetMedia();
   const track = queue[cursor];
   state = {track, context:playbackContext, loading:true, playing:false, position:0, duration:0, message:"正在加载…"};
   update({});
   localStorage.setItem("resume." + playbackContext, key(track));
-  let option;
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem("version." + key(track))); } catch {}
+  const full = await fullSources(track);
+  if (ticket !== generation) return;
+  const ordered = saved && ["bili","youtube"].includes(saved.type) ? [saved,...full.filter(s => s.id !== saved.id)] : full;
+  const first = ordered.shift();
+  remaining = ordered.sort((a,b) => Number(a.type === first?.type) - Number(b.type === first?.type));
+  if (preview) {
+    remaining = first ? [first,...remaining] : [];
+    return startPreview(ticket, preview);
+  }
+  if (!first) return tryNext(ticket);
+  playSource(ticket, first);
+}
+let selectedPreview;
+async function playSource(ticket, option) {
+  resetMedia();
+  alternate.hidden = !remaining.length;
+  const track = state.track;
   try {
-    const saved = JSON.parse(localStorage.getItem("version." + key(track)));
-    option = saved && ["bili","preview"].includes(saved.type) ? saved : (await asset("bili"))[key(track)]?.[0];
-    if (ticket !== generation) return;
-    if (!option || option.type === "preview") return startPreview(ticket, option);
-    update({type:option.type, version:option.label});
+    update({type:option.type, version:option.label, playing:false, loading:true,position:0,duration:0,message:"正在连接音源…"});
     if (option.type === "bili") {
       const frame = document.createElement("iframe");
       frame.title = "哔哩哔哩播放器";
       frame.allow = "autoplay; fullscreen";
       frame.src = "https://player.bilibili.com/player.html?autoplay=1&danmaku=0&bvid=" + encodeURIComponent(option.id);
+      frame.onerror = () => tryNext(ticket);
+      watchdog = setTimeout(() => tryNext(ticket), 14000);
+      frame.onload = () => { if(ticket === generation) clearTimeout(watchdog); };
       frame.tabIndex = -1;
       visual.append(frame);
       biliControls.hidden = false;
@@ -115,8 +182,34 @@ async function start() {
       update({loading:false, message:"B 站 · " + track.artist});
       return;
     }
+    await loadYoutube();
+    if (ticket !== generation) return;
+    const mount = document.createElement("div");
+    visual.append(mount);
+    visual.hidden = false;
+    biliControls.hidden = false;
+    const fallback = () => { if (ticket === generation) tryNext(ticket); };
+    watchdog = setTimeout(fallback, 14000);
+    player = new YT.Player(mount, {width:"100%", height:"100%", videoId:option.id,
+      playerVars:{playsinline:1, origin:location.origin},
+      events:{
+        onReady:e => {
+          if (ticket !== generation) return;
+          clearTimeout(watchdog);
+          update({loading:false, message:"点播放开始 · YouTube"});
+          e.target.playVideo();
+        },
+        onError:fallback,
+        onAutoplayBlocked:() => {if (ticket === generation) update({loading:false, message:"请点视频内的播放键"});},
+        onStateChange:e => {
+          if (ticket !== generation) return;
+          update({playing:e.data === 1, loading:e.data === 3, message:e.data === 2 ? "已暂停 · YouTube" : "YouTube · " + track.artist});
+          if (e.data === 0) advance(false);
+        }
+      }
+    });
   } catch {
-    if (ticket === generation) startPreview(++generation);
+    tryNext(ticket);
   }
 }
 function advance(manual) {
@@ -128,12 +221,20 @@ const Native = {
   play:(list, i, context) => { queue = JSON.parse(list); cursor = i; playbackContext = context; start(); },
   resume:context => localStorage.getItem("resume." + context),
   insert:raw => queue.splice(cursor + 1, 0, JSON.parse(raw)),
-  choose:(song, version) => localStorage.setItem("version." + key(JSON.parse(song)), version),
+  choose:(song, version) => {
+    const option = JSON.parse(version);
+    if (option.type === "preview") selectedPreview = option;
+    else localStorage.setItem("version." + key(JSON.parse(song)), version);
+  },
   control:action => {
     if (action === "next") return advance(true);
     if (audio && !audio.error) {
       if (audio.paused) audio.play().catch(() => update({message:"浏览器无法播放，点歌名可换版本"}));
       else audio.pause();
+    } else if (player?.playVideo) {
+      if (state.playing) player.pauseVideo(); else player.playVideo();
+    } else if (state.type === "missing") {
+      versions(state.track, queue, cursor, playbackContext);
     } else if (state.loading) {
       ++generation; resetMedia(); update({loading:false, message:"已暂停"});
     } else start();
@@ -141,10 +242,11 @@ const Native = {
   seek:(song, ms) => {
     if (!state.track || key(state.track) !== song || !state.duration) return;
     if (audio) audio.currentTime = ms / 1000;
+    else player?.seekTo?.(ms / 1000,true);
   },
   poll:() => {
     if (!state.track) return;
-    const duration = audio?.duration || 0;
-    update({position:1000 * (audio?.currentTime || 0), duration:Number.isFinite(duration) ? 1000 * duration : 0});
+    const duration = audio?.duration || player?.getDuration?.() || 0;
+    update({position:1000 * (audio?.currentTime || player?.getCurrentTime?.() || 0), duration:Number.isFinite(duration) ? 1000 * duration : 0});
   }
 };
