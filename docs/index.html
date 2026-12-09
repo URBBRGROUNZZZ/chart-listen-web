@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube.com https://player.bilibili.com; connect-src 'self' https://itunes.apple.com; media-src https://*.itunes.apple.com https://*.mzstatic.com; object-src 'none'; base-uri 'self'"
+    />
+    <title>榜听</title>
+    <link rel="apple-touch-icon" href="icon.png">
+    <link rel="icon" href="icon.png">
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <strong><img src="icon.png" width="32" height="32" alt=""> 榜听</strong><button id="refresh">↻ 刷新</button>
+    </header>
+    <main id="page"></main>
+    <aside id="mini" hidden>
+      <div id="visual" hidden></div>
+      <div class="playerline">
+        <button id="now"></button
+        ><button id="toggle" aria-label="播放或暂停"></button
+        ><button id="next" aria-label="下一首"><span class="skipIcon" aria-hidden="true"></span></button>
+      </div>
+      <div class="timeline">
+        <small id="position">0:00</small
+        ><input
+          id="seek"
+          aria-label="播放进度"
+          type="range"
+          min="0"
+          max="100"
+          value="0"
+        /><small id="duration">0:00</small>
+      </div>
+    </aside>
+    <nav>
+      <button id="charts">▥　榜单</button><button id="artists">◎　歌手</button>
+    </nav>
+    <div id="feedback" role="status" hidden></div>
+    <div id="backdrop" hidden>
+      <section id="sheet">
+        <button id="close">关闭</button>
+        <div id="sheetBody"></div>
+      </section>
+    </div>
+    <script src="artist-ui.js"></script>
+    <script src="web.js"></script><script src="ui.js"></script>
+  </body>
+</html>
