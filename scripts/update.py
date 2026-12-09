@@ -91,6 +91,41 @@ def find(song):
     return None
 
 
+def bili_options(song):
+    artist, title = song
+    lead = re.split(r" featuring | feat\.? | with | x | & |, ", artist, flags=re.I)[0]
+    short = re.split(r"\s*\((?:feat|with)\b", title, flags=re.I)[0]
+    query = urlencode({"keyword": f"{lead} {short} MV"})
+    matches = {}
+    try:
+        doc = BeautifulSoup(fetch("https://search.bilibili.com/all?" + query), "html.parser")
+        for h in doc.select("a[href] h3[title]"):
+            label = h["title"]
+            bv = re.search(r"\bBV[A-Za-z0-9]{10}\b", h.find_parent("a")["href"])
+            if bv and norm(short) in norm(label) and norm(lead) in norm(label):
+                matches[bv[0]] = dict(id=bv[0], label=label, type="bili")
+    except (ValueError, OSError):
+        pass
+    if matches:
+        return artist + " / " + title, list(matches.values())[:3]
+
+
+def update_bili():
+    pool_songs = [(s["artist"], s["title"]) for n in ("bb", "sp") for s in read(n)["songs"][:25]]
+    classics = read("classics")["artists"]
+    ui = (DOCS / "ui.js").read_text().split("const defaults = [", 1)[1].split("];", 1)[0]
+    for artist in re.findall(r'"([^"]+)"', ui):
+        pool_songs.extend((artist, s[0]) for s in classics.get(artist, [])[:2])
+    index = read("bili") if (DOCS / "bili.json").exists() else {}
+    todo = [song for song in dict.fromkeys(pool_songs) if " / ".join(song) not in index]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for result in pool.map(bili_options, todo):
+            if result:
+                index[result[0]] = result[1]
+    save("bili", index)
+    print("Bilibili versions for", len(index), "songs")
+
+
 if __name__ == "__main__":
     failed = []
     for name in ("bb", "sp"):
@@ -111,6 +146,7 @@ if __name__ == "__main__":
             if result:
                 index[result[0]] = result[1]
     save("videos", index)
+    update_bili()
     print("Indexed", len(index), "videos", flush=True)
     if len(failed) == 2:
         sys.exit("Both chart sources failed")

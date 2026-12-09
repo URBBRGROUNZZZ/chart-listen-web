@@ -38,8 +38,8 @@ const methods = {
   artist:async name => (await asset("artists"))[name] || songRows((await apple("search", {entity:"song", limit:45, term:name})).filter(r => compact(r.artistName) === compact(name))),
   versions:async raw => {
     const song = JSON.parse(raw);
-    const [video, previews] = await Promise.all([videoOption(song), previewOptions(song).catch(() => [])]);
-    return [...(video ? [video] : []), ...previews];
+    const [video, bili, previews] = await Promise.all([videoOption(song), asset("bili"), previewOptions(song).catch(() => [])]);
+    return [...(video ? [video] : []), ...(bili[key(song)] || []), ...previews];
   }
 };
 
@@ -111,7 +111,7 @@ async function start() {
   localStorage.setItem("resume." + playbackContext, key(track));
   let option;
   try {
-    option = JSON.parse(localStorage.getItem("version." + key(track))) || await videoOption(track);
+    option = JSON.parse(localStorage.getItem("version." + key(track))) || await videoOption(track) || (await asset("bili"))[key(track)]?.[0];
     if (ticket !== generation) return;
     if (!option || option.type === "preview") return startPreview(ticket, option);
     update({type:option.type, version:option.label});
