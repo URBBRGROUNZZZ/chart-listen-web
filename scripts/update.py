@@ -53,42 +53,17 @@ def chart(name):
     print(name, date, len(songs), flush=True)
 
 
-def renderers(data):
-    if isinstance(data, list):
-        for child in data:
-            yield from renderers(child)
-    elif isinstance(data, dict):
-        if "videoRenderer" in data:
-            yield data["videoRenderer"]
-        else:
-            for child in data.values():
-                yield from renderers(child)
-
-
 def norm(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if c.isalnum())
 
 
-def find(song):
-    artist, title = song
-    lead = re.split(r" featuring | feat\.? | with | x | & |, ", artist, flags=re.I)[0]
-    short = re.split(r"\s*\((?:feat|with)\b", title, flags=re.I)[0]
-    query = urlencode({"search_query": f"{lead} {short} official music video"})
-    try:
-        html = fetch("https://www.youtube.com/results?" + query)
-        marker = re.search(r"var ytInitialData\s*=\s*", html)
-        data = json.JSONDecoder().raw_decode(html[marker.end():])[0]
-        for item in renderers(data):
-            label = "".join(x["text"] for x in item["title"]["runs"])
-            owner = "".join(x["text"] for x in item.get("ownerText", {}).get("runs", []))
-            if norm(short) not in norm(label) or norm(lead) not in norm(owner):
-                continue
-            if not re.fullmatch(r"[\w-]{11}", item.get("videoId", "")):
-                continue
-            return artist + " / " + title, dict(id=item["videoId"], label=label)
-    except (OSError, KeyError, AttributeError, ValueError):
-        pass
-    return None
+def rank_options(items):
+    def score(item):
+        label = item["label"].lower()
+        if re.search("伴奏|翻唱|串烧|混剪|合集|盘点|reaction|cover|remix|karaoke|教学|舞蹈|加长|降调", label):
+            return -1
+        return 2 if re.search("official|官方|原版", label) else 1
+    return sorted((item for item in items if score(item) >= 0), key=score, reverse=True)[:3]
 
 
 def bili_options(song):
@@ -107,20 +82,21 @@ def bili_options(song):
     except (ValueError, OSError):
         pass
     if matches:
-        return artist + " / " + title, list(matches.values())[:3]
+        return artist + " / " + title, rank_options(matches.values())
 
 
 def update_bili():
-    pool_songs = [(s["artist"], s["title"]) for n in ("bb", "sp") for s in read(n)["songs"][:25]]
+    pool_songs = [(s["artist"], s["title"]) for n in ("bb", "sp") for s in read(n)["songs"]]
     classics = read("classics")["artists"]
     ui = (DOCS / "ui.js").read_text().split("const defaults = [", 1)[1].split("];", 1)[0]
     for artist in re.findall(r'"([^"]+)"', ui):
-        pool_songs.extend((artist, s[0]) for s in classics.get(artist, [])[:2])
+        pool_songs.extend((artist, s[0]) for s in classics.get(artist, [])[:12])
     index = read("bili") if (DOCS / "bili.json").exists() else {}
+    index = {k: ranked for k, items in index.items() if (ranked := rank_options(items))}
     todo = [song for song in dict.fromkeys(pool_songs) if " / ".join(song) not in index]
     with ThreadPoolExecutor(max_workers=3) as pool:
         for result in pool.map(bili_options, todo):
-            if result:
+            if result and result[1]:
                 index[result[0]] = result[1]
     save("bili", index)
     print("Bilibili versions for", len(index), "songs")
@@ -134,19 +110,6 @@ if __name__ == "__main__":
         except Exception as error:
             failed.append(name)
             print(name, "keeping previous snapshot:", error, flush=True)
-    songs = [(s["artist"], s["title"]) for n in ("bb", "sp") for s in read(n)["songs"]]
-    classics = read("classics")["artists"]
-    ui = (DOCS / "ui.js").read_text().split("const defaults = [", 1)[1].split("];", 1)[0]
-    for artist in re.findall(r'"([^"]+)"', ui):
-        songs.extend((artist, s[0]) for s in classics.get(artist, [])[:12])
-    index = read("videos") if (DOCS / "videos.json").exists() else {}
-    todo = [s for s in dict.fromkeys(songs) if " / ".join(s) not in index]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for result in pool.map(find, todo):
-            if result:
-                index[result[0]] = result[1]
-    save("videos", index)
     update_bili()
-    print("Indexed", len(index), "videos", flush=True)
     if len(failed) == 2:
         sys.exit("Both chart sources failed")

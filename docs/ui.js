@@ -79,6 +79,7 @@ function key(s) {
   return s.artist + " / " + s.title;
 }
 function ctx() {
+  if (tab === "songs") return "songs:" + songQuery;
   return tab === "chart" ? chart + ":" + mode : "artist:" + artist;
 }
 function detailArtist(name) {
@@ -116,18 +117,98 @@ function openSheet() {
   return ++overlayId;
 }
 function render() {
+  el("songs").className = tab === "songs" ? "on" : "";
   el("charts").className = tab === "chart" ? "on" : "";
   el("artists").className = tab === "artists" ? "on" : "";
   el("refresh").hidden = tab !== "chart";
   page.replaceChildren();
   if (tab === "chart") renderChart();
+  else if (tab === "songs") renderSongs();
   else if (artist) renderArtistDetail();
   else renderArtists();
 }
 function playAt(index, list = tracks, context = ctx()) {
   if (list[index]) Native.play(JSON.stringify(list), index, context);
 }
-function rows(list) {
+let songQuery = "", songDraft = "", songResults = [], songStatus = "", songTicket = 0;
+function renderSongs() {
+  page.append(node("h1", "搜歌"));
+  const form = node("form", null, "artistSearch");
+  const input = node("input");
+  input.type = "search";
+  input.placeholder = "歌名，或歌名和歌手";
+  input.setAttribute("aria-label", "搜索歌曲");
+  input.enterKeyHint = "search";
+  input.value = songDraft;
+  input.oninput = () => { songDraft = input.value; };
+  form.setAttribute("role", "search");
+  form.append(input, button("搜索", () => {}, "pill"));
+  form.onsubmit = e => { e.preventDefault(); input.blur(); searchSongs(input.value.trim()); };
+  page.append(form);
+  const results = node("section");
+  results.id = "song-results";
+  page.append(results);
+  drawSongResults();
+}
+function drawSongResults() {
+  if (tab !== "songs") return;
+  const results = el("song-results");
+  results.replaceChildren();
+  tracks = songResults;
+  if (!songQuery) return;
+  results.append(node("h2", "搜索结果"));
+  if (songStatus) results.append(node("p", songStatus, "sub"));
+  if (!tracks.length && !songStatus) results.append(node("p", "没有找到歌曲，试试其他歌名。", "empty"));
+  rows(tracks, results);
+}
+async function searchSongs(term) {
+  const ticket = ++songTicket;
+  songQuery = term;
+  songResults = [];
+  songStatus = term ? "正在搜索…" : "";
+  drawSongResults();
+  if (!term) return;
+  const seen = new Set();
+  function add(song) {
+    const id = compact(song.title) + "/" + compact(song.artist);
+    if (!seen.has(id) && songResults.length < 80) {
+      seen.add(id);
+      songResults.push(song);
+    }
+  }
+  const tokens = term.split(/\s+/).map(compact).filter(Boolean);
+  const matches = [];
+  function match(song) {
+    const title = compact(song.title);
+    const label = title + " " + compact(song.artist);
+    if (tokens.length && tokens.every(t => label.includes(t))) {
+      matches.push({song, rank:title === compact(term) ? 0 : title.startsWith(tokens[0]) ? 1 : 2});
+    }
+  }
+  try {
+    const [catalog, jay] = await Promise.all([asset("classics"), asset("jay")]);
+    if (ticket !== songTicket) return;
+    for (const chart of Object.values(chartData)) chart.songs.forEach(match);
+    for (const [artist, titles] of Object.entries(catalog.artists)) {
+      for (const [title] of titles) match({artist, title});
+    }
+    for (const [title] of jay) match({artist:"周杰伦", title});
+    matches.sort((a,b) => a.rank - b.rank).forEach(({song}) => add(song));
+    drawSongResults();
+  } catch { /* Online catalogue is queried independently of the bundled data. */ }
+  if (ticket !== songTicket) return;
+  try {
+    const remote = await apple("search", {entity:"song", limit:35, term});
+    if (ticket !== songTicket) return;
+    songRows(remote).forEach(add);
+    songStatus = "";
+  } catch {
+    if (ticket !== songTicket) return;
+    songStatus = songResults.length ? "" : "本地曲库无匹配，在线曲库暂不可用。";
+  }
+  drawSongResults();
+}
+function rows(list, container = page) {
   list.forEach((s, i) => {
     const row = node("div", null, "row"),
       info = node("div", null, "info");
@@ -143,7 +224,7 @@ function rows(list) {
     const more = button("•••", () => trackMenu(s, list, i, ctx()), "more");
     more.setAttribute("aria-label", s.title + " 的更多操作");
     row.append(more);
-    page.append(row);
+    container.append(row);
   });
 }
 function renderChart() {
@@ -595,6 +676,7 @@ el("backdrop").onclick = (e) => {
 };
 el("refresh").onclick = () => refresh(true);
 el("charts").onclick = () => showTab("chart");
+el("songs").onclick = () => showTab("songs");
 el("artists").onclick = () => showTab("artists");
 (async () => {
   for (const id of ["bb", "sp"]) chartData[id] = await api("cached", id);

@@ -69,7 +69,7 @@ small,
   font-size: 13px;
 }
 main {
-  padding: 10px 16px 165px;
+  padding: 10px 16px calc(186px + env(safe-area-inset-bottom));
 }
 h1,
 h2,
@@ -243,10 +243,12 @@ nav {
   bottom: 0;
   left: 0;
   right: 0;
-  height: 52px;
+  height: calc(68px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
   background: #101010;
 }
 nav button {
+  height: 100%;
   flex: 1;
   text-align: center;
   color: #aaa;
@@ -259,7 +261,7 @@ nav .on {
 #mini {
   left: 6px;
   right: 6px;
-  bottom: 52px;
+  bottom: calc(68px + env(safe-area-inset-bottom));
   border-radius: 8px;
   background: #303033;
   padding: 5px 10px;
@@ -392,7 +394,7 @@ header strong {display:flex;align-items:center;gap:8px}
 header img {border-radius:7px}
 #visual iframe {display:block;width:100%;height:100%;border:0}
 #visual {background:black;width:min(100%,360px);height:202px;margin:auto}
-body:has(#visual:not([hidden])) main {padding-bottom:370px}
+body:has(#visual.expanded) main {padding-bottom:calc(390px + env(safe-area-inset-bottom))}
 #sheet {max-width:600px;margin-inline:auto}
 a.choice {color:#eee;text-decoration:none}
 @media(min-width:760px) {
@@ -400,3 +402,6 @@ a.choice {color:#eee;text-decoration:none}
   .row:hover {background:#202022}
   main {padding-inline:24px}
 }
+#visual:not(.expanded) {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}
+#bili-controls {order:1;font-size:13px;color:#ddd;min-height:44px}
+#next {order:2}

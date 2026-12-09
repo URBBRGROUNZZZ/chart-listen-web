@@ -27,10 +27,6 @@ async function previewOptions(song) {
     type:"preview", url:r.previewUrl, link:r.trackViewUrl, label:"Apple Music 试听 · " + r.trackName + " · " + r.collectionName
   }));
 }
-async function videoOption(song) {
-  const match = (await asset("videos"))[key(song)];
-  return match && {type:"youtube", ...match};
-}
 const methods = {
   cached:asset, refresh:id => json(id + ".json", {cache:"no-cache"}), catalog:() => asset("classics"), jay:() => asset("jay"),
   findNames:term => apple("search", {entity:"musicArtist", limit:12, term}),
@@ -38,18 +34,25 @@ const methods = {
   artist:async name => (await asset("artists"))[name] || songRows((await apple("search", {entity:"song", limit:45, term:name})).filter(r => compact(r.artistName) === compact(name))),
   versions:async raw => {
     const song = JSON.parse(raw);
-    const [video, bili, previews] = await Promise.all([videoOption(song), asset("bili"), previewOptions(song).catch(() => [])]);
-    return [...(video ? [video] : []), ...(bili[key(song)] || []), ...previews];
+    const [bili, previews] = await Promise.all([asset("bili"), previewOptions(song).catch(() => [])]);
+    return [...(bili[key(song)] || []), ...previews];
   }
 };
 
 let queue = [], cursor = 0, playbackContext = "", generation = 0;
-let state = {}, player, watchdog, youtubeReady, audio;
+let state = {}, audio;
+const biliControls = document.getElementById("bili-controls");
+biliControls.onclick = () => {
+  const open = visual.classList.toggle("expanded");
+  biliControls.setAttribute("aria-expanded", String(open));
+  biliControls.textContent = open ? "收起控件" : "播放控件";
+  visual.querySelector("iframe")?.setAttribute("tabindex", open ? "0" : "-1");
+};
 const visual = document.getElementById("visual");
 function resetMedia() {
-  clearTimeout(watchdog);
-  if (player) player.destroy();
-  player = null;
+  visual.classList.remove("expanded");
+  biliControls.textContent = "播放控件";
+  biliControls.setAttribute("aria-expanded", "false");
   if (audio) {
     audio.onended = audio.onerror = audio.onplaying = audio.onpause = null;
     audio.pause();
@@ -59,29 +62,13 @@ function resetMedia() {
   }
   visual.replaceChildren();
   visual.hidden = true;
+  biliControls.hidden = true;
 }
 function update(patch) {
   Object.assign(state, patch);
   statusUpdate(state);
   document.getElementById("toggle").hidden = state.type === "bili";
   document.querySelector(".timeline").hidden = state.type === "bili";
-}
-function loadYoutube() {
-  if (window.YT?.Player) return Promise.resolve();
-  if (!youtubeReady) youtubeReady = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    const fail = () => {
-      script.remove();
-      youtubeReady = null;
-      reject(Error("YouTube 连接失败"));
-    };
-    const timeout = setTimeout(fail, 9000);
-    window.onYouTubeIframeAPIReady = () => { clearTimeout(timeout); resolve(); };
-    script.onerror = () => { clearTimeout(timeout); fail(); };
-    script.src = "https://www.youtube.com/iframe_api";
-    document.head.append(script);
-  });
-  return youtubeReady;
 }
 async function startPreview(ticket, option) {
   if (ticket !== generation) return;
@@ -111,7 +98,8 @@ async function start() {
   localStorage.setItem("resume." + playbackContext, key(track));
   let option;
   try {
-    option = JSON.parse(localStorage.getItem("version." + key(track))) || await videoOption(track) || (await asset("bili"))[key(track)]?.[0];
+    const saved = JSON.parse(localStorage.getItem("version." + key(track)));
+    option = saved && ["bili","preview"].includes(saved.type) ? saved : (await asset("bili"))[key(track)]?.[0];
     if (ticket !== generation) return;
     if (!option || option.type === "preview") return startPreview(ticket, option);
     update({type:option.type, version:option.label});
@@ -120,36 +108,13 @@ async function start() {
       frame.title = "哔哩哔哩播放器";
       frame.allow = "autoplay; fullscreen";
       frame.src = "https://player.bilibili.com/player.html?autoplay=1&danmaku=0&bvid=" + encodeURIComponent(option.id);
+      frame.tabIndex = -1;
       visual.append(frame);
+      biliControls.hidden = false;
       visual.hidden = false;
-      update({loading:false, message:"B 站 · 播放与进度请用视频内控件"});
+      update({loading:false, message:"B 站 · " + track.artist});
       return;
     }
-    await loadYoutube();
-    if (ticket !== generation) return;
-    const mount = document.createElement("div");
-    visual.append(mount);
-    visual.hidden = false;
-    const fallback = () => { if (ticket === generation) startPreview(++generation); };
-    watchdog = setTimeout(fallback, 14000);
-    player = new YT.Player(mount, {width:"100%", height:"100%", videoId:option.id,
-      playerVars:{playsinline:1, origin:location.origin},
-      events:{
-        onReady:e => {
-          if (ticket !== generation) return;
-          clearTimeout(watchdog);
-          update({loading:false, message:"点播放开始 · YouTube"});
-          e.target.playVideo();
-        },
-        onError:fallback,
-        onAutoplayBlocked:() => {if (ticket === generation) update({loading:false, message:"请点视频内的播放键"});},
-        onStateChange:e => {
-          if (ticket !== generation) return;
-          update({playing:e.data === 1, loading:e.data === 3, message:e.data === 2 ? "已暂停 · YouTube" : "YouTube · " + track.artist});
-          if (e.data === 0) advance(false);
-        }
-      }
-    });
   } catch {
     if (ticket === generation) startPreview(++generation);
   }
@@ -169,8 +134,6 @@ const Native = {
     if (audio && !audio.error) {
       if (audio.paused) audio.play().catch(() => update({message:"浏览器无法播放，点歌名可换版本"}));
       else audio.pause();
-    } else if (player?.playVideo) {
-      if (state.playing) player.pauseVideo(); else player.playVideo();
     } else if (state.loading) {
       ++generation; resetMedia(); update({loading:false, message:"已暂停"});
     } else start();
@@ -178,11 +141,10 @@ const Native = {
   seek:(song, ms) => {
     if (!state.track || key(state.track) !== song || !state.duration) return;
     if (audio) audio.currentTime = ms / 1000;
-    else player?.seekTo?.(ms / 1000, true);
   },
   poll:() => {
     if (!state.track) return;
-    const duration = audio?.duration || player?.getDuration?.() || 0;
-    update({position:1000 * (audio?.currentTime || player?.getCurrentTime?.() || 0), duration:Number.isFinite(duration) ? 1000 * duration : 0});
+    const duration = audio?.duration || 0;
+    update({position:1000 * (audio?.currentTime || 0), duration:Number.isFinite(duration) ? 1000 * duration : 0});
   }
 };
