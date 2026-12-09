@@ -60,7 +60,7 @@ async function searchArtists(term) {
   if (q && "skaiisyourgod".startsWith(q)) local.unshift({name:"SKAI ISYOURGOD", id:1663437158, note:"Hip-Hop/Rap", distance:1});
   searchRows = local;
   searchLoading = true;
-  render();
+  drawArtistResults();
   try {
     const remote = await api("findNames", term);
     if (ticket !== searchToken) return;
@@ -83,19 +83,20 @@ async function searchArtists(term) {
   }
   if (ticket === searchToken) {
     searchLoading = false;
-    if (tab === "artists" && !artist) render();
+    drawArtistResults();
   }
 }
-function renderSearchResults() {
-  if (!searchText) return;
-  page.append(node("h2", "搜索结果"));
-  for (const r of searchRows) {
+function drawArtistResults() {
+  const results = el("artist-results");
+  if (!results || !searchText) return;
+  results.replaceChildren(node("h2", "歌手"));
+  for (const r of searchRows.slice(0,5)) {
     const b = button("", () => openArtist(r.name, r.id || 0), "result");
     b.append(node("span", r.name), node("small", r.note || "Hot 100 历史榜单"));
-    page.append(b);
+    results.append(b);
   }
   if (!searchRows.length || searchLoading) {
-    page.append(
+    results.append(
       node(
         "p",
         searchLoading

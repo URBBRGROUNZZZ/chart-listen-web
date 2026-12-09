@@ -58,14 +58,19 @@ const methods = {
 
 let queue = [], cursor = 0, playbackContext = "", generation = 0;
 let state = {}, audio, player, watchdog, youtubeReady, remaining = [];
-const alternate = document.getElementById("alternate");
-alternate.onclick = () => tryNext(generation);
+let consecutiveFailures = 0;
+let networkRetryAfter = 0;
 function tryNext(ticket) {
   if (ticket !== generation) return;
   if (remaining.length) return playSource(++generation, remaining.shift());
   ++generation;
   resetMedia();
-  update({type:"missing",loading:false,playing:false,duration:0,position:0,message:"暂无可用完整音源 · 点歌名选择版本"});
+  if (++consecutiveFailures < 3 && cursor + 1 < queue.length) {
+    toast("这首暂时播不了，正在播放下一首");
+    advance(true);
+    return;
+  }
+  update({type:"missing",loading:false,playing:false,duration:0,position:0,message:"完整音源暂不可用 · 点播放重试"});
 }
 const biliControls = document.getElementById("bili-controls");
 biliControls.onclick = () => {
@@ -79,7 +84,6 @@ function resetMedia() {
   clearTimeout(watchdog);
   player?.destroy?.();
   player = null;
-  alternate.hidden = true;
   visual.classList.remove("expanded");
   biliControls.textContent = "播放控件";
   biliControls.setAttribute("aria-expanded", "false");
@@ -101,11 +105,13 @@ function update(patch) {
   document.querySelector(".timeline").hidden = state.type === "bili";
 }
 function loadYoutube() {
+  if (Date.now() < networkRetryAfter) return Promise.reject(Error("YouTube 暂不可用"));
   if (window.YT?.Player) return Promise.resolve();
   if (!youtubeReady) youtubeReady = new Promise((resolve, reject) => {
     const script = document.createElement("script");
     const fail = () => {
       script.remove();
+      networkRetryAfter = Date.now() + 60000;
       youtubeReady = null;
       reject(Error("YouTube 连接失败"));
     };
@@ -150,6 +156,7 @@ async function start() {
   try { saved = JSON.parse(localStorage.getItem("version." + key(track))); } catch {}
   const full = await fullSources(track);
   if (ticket !== generation) return;
+  full.sort((a,b) => Number(b.type === "youtube") - Number(a.type === "youtube"));
   const ordered = saved && ["bili","youtube"].includes(saved.type) ? [saved,...full.filter(s => s.id !== saved.id)] : full;
   const first = ordered.shift();
   remaining = ordered.sort((a,b) => Number(a.type === first?.type) - Number(b.type === first?.type));
@@ -163,7 +170,6 @@ async function start() {
 let selectedPreview;
 async function playSource(ticket, option) {
   resetMedia();
-  alternate.hidden = !remaining.length;
   const track = state.track;
   try {
     update({type:option.type, version:option.label, playing:false, loading:true,position:0,duration:0,message:"正在连接音源…"});
@@ -174,7 +180,7 @@ async function playSource(ticket, option) {
       frame.src = "https://player.bilibili.com/player.html?autoplay=1&danmaku=0&bvid=" + encodeURIComponent(option.id);
       frame.onerror = () => tryNext(ticket);
       watchdog = setTimeout(() => tryNext(ticket), 14000);
-      frame.onload = () => { if(ticket === generation) clearTimeout(watchdog); };
+      frame.onload = () => { if(ticket === generation) { clearTimeout(watchdog); consecutiveFailures = 0; } };
       frame.tabIndex = -1;
       visual.append(frame);
       biliControls.hidden = false;
@@ -187,7 +193,6 @@ async function playSource(ticket, option) {
     const mount = document.createElement("div");
     visual.append(mount);
     visual.hidden = false;
-    biliControls.hidden = false;
     const fallback = () => { if (ticket === generation) tryNext(ticket); };
     watchdog = setTimeout(fallback, 14000);
     player = new YT.Player(mount, {width:"100%", height:"100%", videoId:option.id,
@@ -195,14 +200,15 @@ async function playSource(ticket, option) {
       events:{
         onReady:e => {
           if (ticket !== generation) return;
-          clearTimeout(watchdog);
-          update({loading:false, message:"点播放开始 · YouTube"});
+          update({loading:true, message:"正在播放…"});
           e.target.playVideo();
         },
         onError:fallback,
-        onAutoplayBlocked:() => {if (ticket === generation) update({loading:false, message:"请点视频内的播放键"});},
+        onAutoplayBlocked:() => {if (ticket === generation) { clearTimeout(watchdog); update({loading:false, message:"点播放继续"}); }},
         onStateChange:e => {
           if (ticket !== generation) return;
+          if (e.data === 1) { clearTimeout(watchdog); consecutiveFailures = 0; }
+          if (e.data === 2) clearTimeout(watchdog);
           update({playing:e.data === 1, loading:e.data === 3, message:e.data === 2 ? "已暂停 · YouTube" : "YouTube · " + track.artist});
           if (e.data === 0) advance(false);
         }
@@ -218,7 +224,7 @@ function advance(manual) {
   else update({playing:false, loading:false, message:"这组歌曲已播完"});
 }
 const Native = {
-  play:(list, i, context) => { queue = JSON.parse(list); cursor = i; playbackContext = context; start(); },
+  play:(list, i, context) => { consecutiveFailures = 0; queue = JSON.parse(list); cursor = i; playbackContext = context; start(); },
   resume:context => localStorage.getItem("resume." + context),
   insert:raw => queue.splice(cursor + 1, 0, JSON.parse(raw)),
   choose:(song, version) => {
@@ -234,7 +240,7 @@ const Native = {
     } else if (player?.playVideo) {
       if (state.playing) player.pauseVideo(); else player.playVideo();
     } else if (state.type === "missing") {
-      versions(state.track, queue, cursor, playbackContext);
+      consecutiveFailures = 0; start();
     } else if (state.loading) {
       ++generation; resetMedia(); update({loading:false, message:"已暂停"});
     } else start();

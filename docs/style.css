@@ -408,6 +408,9 @@ a.choice {color:#203a2c;text-decoration:none}
 #next {order:2}
 .artisthead .pill {display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;min-height:44px;padding:0 16px;line-height:20px}
 #toggle,#next {background:#167947;border-radius:50%;height:36px;width:36px;margin-left:5px}
-#alternate {order:1;color:#17643b;min-height:44px;font-size:13px}
 #feedback,#mini {box-shadow:0 2px 12px #1f392718}
+.artistGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:1px 16px;margin:8px 0 24px}
+.artistGrid button {min-height:48px;border-bottom:1px solid #e2e8e4;padding:9px 4px;color:#21372b;font-weight:550}
+.artistGrid button:hover {background:#f2f7f4}
+#song-results:not(:empty) {margin-top:24px}
 

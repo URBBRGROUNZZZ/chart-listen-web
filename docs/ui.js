@@ -79,13 +79,14 @@ function key(s) {
   return s.artist + " / " + s.title;
 }
 function ctx() {
-  if (tab === "songs") return "songs:" + songQuery;
+  if (tab === "artists" && !artist) return "songs:" + songQuery;
   return tab === "chart" ? chart + ":" + mode : "artist:" + artist;
 }
 function detailArtist(name) {
   return name.split(/ featuring | feat\. | with /i)[0];
 }
 function showTab(to) {
+  clearTimeout(searchTimer);
   tab = to;
   artist = "";
   ++viewId;
@@ -117,13 +118,11 @@ function openSheet() {
   return ++overlayId;
 }
 function render() {
-  el("songs").className = tab === "songs" ? "on" : "";
   el("charts").className = tab === "chart" ? "on" : "";
   el("artists").className = tab === "artists" ? "on" : "";
   el("refresh").hidden = tab !== "chart";
   page.replaceChildren();
   if (tab === "chart") renderChart();
-  else if (tab === "songs") renderSongs();
   else if (artist) renderArtistDetail();
   else renderArtists();
 }
@@ -131,32 +130,13 @@ function playAt(index, list = tracks, context = ctx()) {
   if (list[index]) Native.play(JSON.stringify(list), index, context);
 }
 let songQuery = "", songDraft = "", songResults = [], songStatus = "", songTicket = 0;
-function renderSongs() {
-  page.append(node("h1", "搜歌"));
-  const form = node("form", null, "artistSearch");
-  const input = node("input");
-  input.type = "search";
-  input.placeholder = "歌名，或歌名和歌手";
-  input.setAttribute("aria-label", "搜索歌曲");
-  input.enterKeyHint = "search";
-  input.value = songDraft;
-  input.oninput = () => { songDraft = input.value; };
-  form.setAttribute("role", "search");
-  form.append(input, button("搜索", () => {}, "pill"));
-  form.onsubmit = e => { e.preventDefault(); input.blur(); searchSongs(input.value.trim()); };
-  page.append(form);
-  const results = node("section");
-  results.id = "song-results";
-  page.append(results);
-  drawSongResults();
-}
 function drawSongResults() {
-  if (tab !== "songs") return;
   const results = el("song-results");
+  if (!results) return;
   results.replaceChildren();
   tracks = songResults;
   if (!songQuery) return;
-  results.append(node("h2", "搜索结果"));
+  results.append(node("h2", "歌曲"));
   if (songStatus) results.append(node("p", songStatus, "sub"));
   if (!tracks.length && !songStatus) results.append(node("p", "没有找到歌曲，试试其他歌名。", "empty"));
   rows(tracks, results);
@@ -214,7 +194,7 @@ function rows(list, container = page) {
       info = node("div", null, "info");
     row.append(node("span", String(s.rank || i + 1), "num"));
     info.append(
-      button(s.title, () => playAt(i), "title"),
+      button(s.title, () => playAt(i, list, ctx()), "title"),
       button(s.artist, () => openArtist(detailArtist(s.artist)), "artist"),
     );
     row.append(info);
@@ -333,63 +313,74 @@ async function refresh(force) {
   }
 }
 function renderArtists() {
-  page.append(node("h1", "歌手"));
-  const form = node("form"),
-    input = node("input");
-  form.className = "artistSearch";
-  form.setAttribute("role","search");
+  page.append(node("h1", "搜索"));
+  const form = node("form", null, "artistSearch"), input = node("input");
   input.type = "search";
   input.enterKeyHint = "search";
-  input.value = searchText;
-  input.oninput = () => {
-    ++searchToken;
-    searchLoading = false;
-  };
-  input.placeholder = "搜索歌手或英文名";
-  input.setAttribute("aria-label", "歌手名字");
-  form.append(
-    input,
-    button("搜索", () => {}, "pill"),
-  );
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    input.blur();
-    if (input.value.trim()) searchArtists(input.value.trim());
-    else {
-      searchText = "";
-      searchRows = [];
-      render();
+  input.placeholder = "搜索歌手或歌曲";
+  input.setAttribute("aria-label", input.placeholder);
+  input.value = songDraft;
+  form.setAttribute("role","search");
+  form.append(input, button("搜索", () => {}, "pill"));
+  const body = node("div");
+  body.id = "discovery";
+  page.append(form, body);
+  const search = () => {
+    const term = input.value.trim();
+    songDraft = input.value;
+    clearTimeout(searchTimer);
+    if (!term) {
+      ++searchToken;
+      ++songTicket;
+      searchText = songQuery = "";
+      searchRows = songResults = [];
+      showRecommendations(body);
+      return;
     }
+    searchText = term;
+    searchSections(body);
+    searchArtists(term);
+    searchSongs(term);
   };
-  page.append(form);
-  if (searchText) {
-    renderSearchResults();
-    page.append(
-      button(
-        "清除搜索",
-        () => {
-          ++searchToken;
-          searchText = "";
-          searchRows = [];
-          render();
-        },
-        "pill",
-      ),
-    );
-    return;
-  }
-  if (followed.size) artistChips("已关注", Array.from(followed));
-  artistChips("热门歌手", defaults);
+  input.oninput = event => {
+    clearTimeout(searchTimer);
+    ++searchToken;
+    ++songTicket;
+    songDraft = input.value;
+    if (!songDraft.trim()) search();
+    else if (!event.isComposing) searchTimer = setTimeout(search, 300);
+  };
+  input.oncompositionend = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 300); };
+  form.onsubmit = e => { e.preventDefault(); input.blur(); search(); };
+  if (searchText && songDraft.trim()) {
+    searchSections(body);
+    drawArtistResults();
+    drawSongResults();
+  } else showRecommendations(body);
 }
-function artistChips(title, list) {
-  page.append(node("h2", title));
-  const group = node("div", null, "chips");
-  list.forEach((s) => group.append(button(s, () => openArtist(s), "pill")));
-  page.append(group);
+let searchTimer;
+function searchSections(body) {
+  const artists = node("section"), songs = node("section");
+  artists.id = "artist-results";
+  songs.id = "song-results";
+  body.replaceChildren(artists,songs);
+}
+function showRecommendations(body) {
+  body.replaceChildren();
+  if (followed.size) artistChips(body, "已关注", [...followed]);
+  artistChips(body, "热门歌手", defaults);
+}
+const artistOrder = new Intl.Collator("zh-CN-u-co-pinyin", {sensitivity:"base"});
+function artistChips(body, title, names) {
+  body.append(node("h2", title));
+  const group = node("div", null, "artistGrid");
+  [...names].sort(artistOrder.compare).forEach(name => group.append(button(name, () => openArtist(name))));
+  body.append(group);
 }
 let artistLoading = false,
   artistError = false;
 async function openArtist(name, idNumber = 0) {
+  clearTimeout(searchTimer);
   selectedId = idNumber;
   tab = "artists";
   artist = name;
@@ -413,7 +404,7 @@ async function openArtist(name, idNumber = 0) {
 function renderArtistDetail() {
   const head = node("div", null, "artisthead");
   head.append(
-    button("‹ 歌手", () => showTab("artists")),
+    button("‹ 搜索", () => showTab("artists")),
     node("h1", artist),
   );
   head.append(
@@ -676,7 +667,6 @@ el("backdrop").onclick = (e) => {
 };
 el("refresh").onclick = () => refresh(true);
 el("charts").onclick = () => showTab("chart");
-el("songs").onclick = () => showTab("songs");
 el("artists").onclick = () => showTab("artists");
 (async () => {
   for (const id of ["bb", "sp"]) chartData[id] = await api("cached", id);
